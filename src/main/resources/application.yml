@@ -1,0 +1,182 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: spring-resilience-reactive
+
+  # MongoDB Configuration
+  data:
+    mongodb:
+      uri: mongodb://localhost:27017/resilience_db
+      # Configurações reativas otimizadas para alto volume
+      database: resilience_db
+
+  # Kafka Configuration
+  kafka:
+    bootstrap-servers: localhost:9092
+    consumer:
+      group-id: resilience-group
+      auto-offset-reset: earliest
+      # Configuração para processar até 9 milhões de mensagens
+      max-poll-records: 5000  # Número de registros por poll
+      fetch-min-size: 1048576  # 1MB - otimiza throughput
+      fetch-max-wait: 500ms    # Máximo de espera por fetch
+      session-timeout: 30000ms # Timeout de sessão
+      heartbeat-interval: 3000ms
+      enable-auto-commit: false # Controle manual de commit para garantir processamento
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      properties:
+        # Configurações para alta performance
+        receive.buffer.bytes: 65536    # Buffer de recepção
+        send.buffer.bytes: 131072      # Buffer de envio
+        request.timeout.ms: 30000      # Timeout de requisição
+        retry.backoff.ms: 100          # Backoff entre retries
+        max.poll.interval.ms: 300000   # Intervalo máximo entre polls
+
+    producer:
+      # Configurações do producer para alta performance
+      acks: 1  # Acknowledgment level (0=none, 1=leader, all=all replicas)
+      retries: 3
+      batch-size: 16384    # Tamanho do batch para envio
+      linger-ms: 5         # Tempo de espera para formar batch
+      buffer-memory: 33554432  # 32MB buffer
+      compression-type: snappy  # Compressão para otimizar rede
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+      properties:
+        # Configurações adicionais para performance
+        max.request.size: 1048576      # 1MB máximo por requisição
+        receive.buffer.bytes: 32768    # Buffer de recepção
+        send.buffer.bytes: 131072      # Buffer de envio
+        request.timeout.ms: 30000      # Timeout de requisição
+
+# Resilience4j Configuration
+resilience4j:
+  # Circuit Breaker - Evita chamar serviços que estão falhando
+  circuitbreaker:
+    instances:
+      messageProcessor:
+        # Configuração do Circuit Breaker para processamento de mensagens
+        register-health-indicator: true
+        wait-duration-in-open-state: 10s         # Tempo de espera no estado aberto
+        failure-rate-threshold: 50               # Taxa de falha para abrir (50%)
+        slow-call-rate-threshold: 50             # Taxa de chamadas lentas
+        slow-call-duration-threshold: 2s         # Duração considerada lenta
+        permitted-number-of-calls-in-half-open-state: 3
+
+      databaseService:
+        register-health-indicator: true
+        wait-duration-in-open-state: 30s
+        failure-rate-threshold: 60
+        slow-call-rate-threshold: 60
+        slow-call-duration-threshold: 5s
+
+  # Rate Limiter - Limita requisições por tempo (req/s)
+  ratelimiter:
+    instances:
+      httpApi:
+        # Configuração para lidar com 10 mil requisições HTTP
+        limit-for-period: 1000           # 1000 requests por período
+        limit-refresh-period: 1s         # Período de refresh (1 segundo)
+        timeout-duration: 2s             # Timeout para aguardar permissão
+        register-health-indicator: true
+
+      kafkaProcessor:
+        limit-for-period: 5000           # 5000 mensagens por segundo
+        limit-refresh-period: 1s
+        timeout-duration: 100ms
+        register-health-indicator: true
+
+  # Retry - Tenta novamente em caso de erro transitório
+  retry:
+    instances:
+      messageRetry:
+        # Configuração de retry para processamento de mensagens
+        wait-duration: 3s                # Espera 1s entre tentativas
+        exponential-backoff-multiplier: 2 # Multiplica por 2 a cada retry
+        retry-exceptions:
+          - org.springframework.dao.DataAccessException
+          - java.util.concurrent.TimeoutException
+        ignore-exceptions:
+          - java.lang.IllegalArgumentException
+
+      httpRetry:
+        wait-duration: 500ms
+        exponential-backoff-multiplier: 1.5
+
+  # Bulkhead - Isola recursos (máximo de chamadas simultâneas)
+  bulkhead:
+    instances:
+      messageProcessing:
+        # Configuração do Bulkhead para isolamento de recursos
+        max-concurrent-calls: 50         # Máximo 50 chamadas simultâneas
+        max-wait-duration: 100ms         # Máximo tempo de espera
+
+      databaseAccess:
+        max-concurrent-calls: 25         # Máximo 25 acessos simultâneos ao DB
+        max-wait-duration: 200ms
+
+  # Thread Pool Bulkhead - Pool de threads isolado
+  thread-pool-bulkhead:
+    instances:
+      heavyProcessing:
+        max-thread-pool-size: 10         # Pool máximo de 10 threads
+        core-thread-pool-size: 5         # Pool inicial de 5 threads
+        queue-capacity: 100              # Capacidade da fila
+        keep-alive-duration: 20s         # Tempo de vida das threads idle
+
+# Management endpoints para monitoramento
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus,circuitbreakers,ratelimiters
+  endpoint:
+    health:
+      show-details: always
+  health:
+    circuitbreakers:
+      enabled: true
+    ratelimiters:
+      enabled: true
+
+# Logging
+logging:
+  level:
+    com.example.resilience: INFO
+    org.apache.kafka: WARN
+    org.springframework.data.mongodb: INFO
+    io.github.resilience4j: DEBUG
+  pattern:
+    console: "%d{yyyy-MM-dd HH:mm:ss} - %logger{36} - %level - %msg%n"
+
+# Custom Application Properties
+app:
+  kafka:
+    topic:
+      messages: resilience-messages
+      dlq: resilience-messages-dlq  # Dead Letter Queue
+    consumer:
+      # Configurações customizadas para reatividade e backpressure
+      concurrency: 10               # Número de consumers concorrentes
+      prefetch: 1000               # Prefetch para otimizar throughput
+      commit-interval: 1s          # Intervalo de commit
+      max-retry-attempts: 3        # Retry específico do Kafka
+
+  mongodb:
+    # Configurações customizadas do MongoDB para alto volume
+    connection:
+      pool-size: 50              # Pool de conexões
+      max-idle-time: 30s         # Tempo máximo idle
+      max-life-time: 60s         # Tempo de vida das conexões
+    batch:
+      size: 1000                 # Tamanho do batch para inserções
+      timeout: 5s                # Timeout para operações batch
+
+  processing:
+    # Configurações para processamento reativo
+    buffer-size: 10000           # Tamanho do buffer para backpressure
+    parallel-workers: 20         # Número de workers paralelos
+    batch-timeout: 2s            # Timeout para formação de batches
