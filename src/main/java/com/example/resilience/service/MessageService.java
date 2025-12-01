@@ -78,7 +78,10 @@ public class MessageService {
         .subscribeOn(Schedulers.boundedElastic())
         .flatMap(this::saveMessage)
         .doOnSuccess(msg -> logger.info("Mensagem processada com sucesso: {}", msg.getId()))
-        .doOnError(error -> logger.error("Erro ao processar mensagem: {}", error.getMessage()));
+        .doOnError(error -> {
+            logger.error("Erro ao processar mensagem: {}", error.getMessage());
+            // Handle error appropriately
+        });
     }
 
     /**
